@@ -5480,18 +5480,10 @@ function _showAbonoConfirmacion(overlay, c, monto, fecha) {
   const saldo = totalPrendas - totalPagado;
   const alCorriente = saldo <= 0;
 
-  const prendaReciente = (c.compras || [])[0];
-  const prendaLinea    = prendaReciente ? `Prenda: ${prendaReciente.prenda}\n` : '';
-  const saldoLinea     = alCorriente
-    ? "Saldo restante: ¡Al corriente! ✅"
-    : `Saldo restante: ${formatPeso(saldo)}`;
-
-  const mensaje =
-    `Hola ${c.nombre} 🌟\n\n` +
-    `Te confirmo tu abono de ${formatPeso(monto)} el ${formatFecha(fecha)}.\n\n` +
-    prendaLinea +
-    saldoLinea + `\n\n` +
-    `¡Gracias por tu pago! 🙏`;
+  // c.pagos ya incluye el abono recién registrado (se agrega antes de llamar aquí)
+  const mensaje = alCorriente
+    ? `Hola ${c.nombre}, te confirmo tu abono de ${formatPeso(monto)}. ¡Con este quedamos a mano, muchas gracias! 🙏`
+    : `Hola ${c.nombre}, te confirmo que recibí tu abono de ${formatPeso(monto)}. ¡Gracias! 🙏 Tu saldo pendiente total es de ${formatPeso(saldo)}. Cualquier duda me avisas.`;
 
   const waUrl = `https://wa.me/52${c.telefono}?text=${encodeURIComponent(mensaje)}`;
 
