@@ -3492,6 +3492,35 @@ h1, h2, h3, h4, h5, h6,
   border-color: #855AA2;
 }
 
+/* Detalle opcional de "No le quedó" (Talla / Largo) */
+.intento-detalle {
+  margin-top: 0.875rem;
+}
+
+.intento-detalle[hidden] { display: none; }
+
+.intento-detalle-ayuda {
+  font-family: var(--font-body);
+  font-size: 0.75rem;
+  color: #855AA2;
+  margin-bottom: 0.5rem;
+}
+
+.intento-detalle-fila {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  margin-bottom: 0.5rem;
+}
+
+.intento-detalle-label {
+  font-family: var(--font-body);
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #16001C;
+  min-width: 2.75rem;
+}
+
 .btn-inv-eliminar {
   background: none;
   border: none;

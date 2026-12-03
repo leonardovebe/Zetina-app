@@ -1730,11 +1730,11 @@ function _perfilNivel(n) {
 // Query defensiva: intenta traer prendas.color; si la columna no existe, reintenta sin ella.
 async function _perfilQuery(tabla, campoCliente, id) {
   let res = await db.from(tabla)
-    .select(`${tabla === 'ventas' ? 'monto, ' : 'resultado, '}prendas(marca, categoria, talla_real, color, descripcion)`)
+    .select(`${tabla === 'ventas' ? 'monto, ' : 'resultado, detalle_talla, '}prendas(marca, categoria, talla_real, color, descripcion)`)
     .eq(campoCliente, id);
   if (res.error) {
     res = await db.from(tabla)
-      .select(`${tabla === 'ventas' ? 'monto, ' : 'resultado, '}prendas(marca, categoria, talla_real, descripcion)`)
+      .select(`${tabla === 'ventas' ? 'monto, ' : 'resultado, detalle_talla, '}prendas(marca, categoria, talla_real, descripcion)`)
       .eq(campoCliente, id);
   }
   return res.data || [];
@@ -1803,6 +1803,17 @@ async function openPerfilInferido(clienteId, nombre) {
   const coloresRech  = _perfilContar(prendasRech.map(_perfilColorDePrenda));
   const catsRech     = _perfilContar(prendasRech.map(p => p.categoria));
   const motivos      = _perfilContar(rechazos.map(i => i.resultado));
+  // Desglose de "No le quedó" por detalle_talla (chica/grande/larga/corta)
+  const detalleNoQuedo = _perfilContar(rechazos
+    .filter(i => i.resultado === 'no_le_quedo' && Array.isArray(i.detalle_talla))
+    .flatMap(i => i.detalle_talla));
+  const _ordenDetalle = ['chica', 'grande', 'larga', 'corta'];
+  const desgloseNoQuedo = detalleNoQuedo
+    .sort((a, b) => _ordenDetalle.indexOf(a[0]) - _ordenDetalle.indexOf(b[0]))
+    .map(([k, n]) => `${k} ${n}`).join(', ');
+  const _labelMotivo = val => (val === 'no_le_quedo' && desgloseNoQuedo)
+    ? `${INTERACCION_LABELS[val]}: ${desgloseNoQuedo}`
+    : (INTERACCION_LABELS[val] || val);
 
   const listaPref = (entries, conNivel) => entries.length
     ? entries.map(([val, n]) => `
@@ -1856,7 +1867,7 @@ async function openPerfilInferido(clienteId, nombre) {
       ${listaRech(catsRech, 'veces')}
       <p class="perfil-inf-grupo-label">Motivos más comunes</p>
       ${motivos.length
-        ? motivos.map(([val, n]) => `<div class="perfil-inf-row"><span class="perfil-inf-row-label">${INTERACCION_LABELS[val] || val}</span><span class="perfil-inf-row-meta">${n} ${n === 1 ? 'vez' : 'veces'}</span></div>`).join('')
+        ? motivos.map(([val, n]) => `<div class="perfil-inf-row"><span class="perfil-inf-row-label">${_labelMotivo(val)}</span><span class="perfil-inf-row-meta">${n} ${n === 1 ? 'vez' : 'veces'}</span></div>`).join('')
         : `<p class="perfil-inf-vacio">Sin datos aún</p>`}
     </div>
 
@@ -3171,6 +3182,23 @@ function createIntentoSheet() {
         <div class="intento-chips" id="intentoChips">
           ${INTENTO_RESULTADOS.map(r => `<button type="button" class="intento-chip" data-resultado="${r.valor}">${r.label}</button>`).join('')}
         </div>
+        <div class="intento-detalle" id="intentoDetalle" hidden>
+          <p class="intento-detalle-ayuda">¿En qué falló? (opcional)</p>
+          <div class="intento-detalle-fila">
+            <span class="intento-detalle-label">Talla</span>
+            <div class="intento-chips">
+              <button type="button" class="intento-chip intento-chip--detalle" data-grupo="talla" data-detalle="chica">Chica</button>
+              <button type="button" class="intento-chip intento-chip--detalle" data-grupo="talla" data-detalle="grande">Grande</button>
+            </div>
+          </div>
+          <div class="intento-detalle-fila">
+            <span class="intento-detalle-label">Largo</span>
+            <div class="intento-chips">
+              <button type="button" class="intento-chip intento-chip--detalle" data-grupo="largo" data-detalle="larga">Larga</button>
+              <button type="button" class="intento-chip intento-chip--detalle" data-grupo="largo" data-detalle="corta">Corta</button>
+            </div>
+          </div>
+        </div>
         <div class="form-group" style="margin-top:1rem">
           <label class="form-label" for="intentoNota">Nota (opcional)</label>
           <textarea class="form-textarea" id="intentoNota" placeholder="Observaciones…"></textarea>
@@ -3189,8 +3217,22 @@ function createIntentoSheet() {
     const chip = e.target.closest('.intento-chip');
     if (!chip) return;
     overlay.dataset.resultado = chip.dataset.resultado;
-    overlay.querySelectorAll('.intento-chip').forEach(el =>
+    overlay.querySelectorAll('#intentoChips .intento-chip').forEach(el =>
       el.classList.toggle('intento-chip--sel', el === chip));
+    const detalle = overlay.querySelector('#intentoDetalle');
+    const esNoLeQuedo = chip.dataset.resultado === 'no_le_quedo';
+    detalle.hidden = !esNoLeQuedo;
+    if (!esNoLeQuedo) detalle.querySelectorAll('.intento-chip--detalle').forEach(el => el.classList.remove('intento-chip--sel'));
+  });
+
+  // Detalle de "No le quedó": selección única por fila (Talla / Largo); tocar de nuevo la quita
+  overlay.querySelector('#intentoDetalle').addEventListener('click', e => {
+    const chip = e.target.closest('.intento-chip--detalle');
+    if (!chip) return;
+    const yaSel = chip.classList.contains('intento-chip--sel');
+    overlay.querySelectorAll(`.intento-chip--detalle[data-grupo="${chip.dataset.grupo}"]`).forEach(el =>
+      el.classList.remove('intento-chip--sel'));
+    if (!yaSel) chip.classList.add('intento-chip--sel');
   });
 
   overlay.querySelector('#intentoGuardar').addEventListener('click', async () => {
@@ -3203,6 +3245,10 @@ function createIntentoSheet() {
     btn.disabled = true;
     btn.textContent = 'Guardando…';
 
+    const detalleTalla = resultado === 'no_le_quedo'
+      ? [...overlay.querySelectorAll('#intentoDetalle .intento-chip--sel')].map(el => el.dataset.detalle)
+      : [];
+
     const payload = {
       clienta_id:   clienteId,
       prenda_id:    overlay.dataset.prendaId,
@@ -3210,6 +3256,7 @@ function createIntentoSheet() {
       resultado,
       nota:         overlay.querySelector('#intentoNota').value.trim() || null,
       fecha:        new Date().toISOString().split('T')[0],
+      detalle_talla: detalleTalla.length ? detalleTalla : null,
     };
     const { error } = await db.from('interacciones_clienta').insert([payload]);
 
@@ -3232,6 +3279,7 @@ function openIntentoDevuelta(prendaId, nombre, clienteId) {
   overlay.querySelector('#intentoTitulo').textContent = `¿Qué pasó con ${nombre}?`;
   overlay.querySelector('#intentoNota').value = '';
   overlay.querySelectorAll('.intento-chip').forEach(el => el.classList.remove('intento-chip--sel'));
+  overlay.querySelector('#intentoDetalle').hidden = true;
   overlay.classList.add('open');
 }
 
