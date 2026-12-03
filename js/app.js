@@ -2746,10 +2746,17 @@ function createVendidaSheet() {
         throw ve;
       }
 
-      const { error: ie } = await db.from("inventario_vendedoras").update({ estado: "vendido" }).eq("id", p.invId);
-      if (ie) {
-        console.error("[vendida] error update inventario:", ie.message, "| code:", ie.code, "| details:", ie.details);
-        throw ie;
+      // La venta ya quedó registrada: si falla el inventario no se borra la venta, solo se avisa.
+      // .select() permite detectar también el caso en que el UPDATE no afecta ninguna fila (sin error).
+      const { data: invActualizado, error: ie } = await db.from("inventario_vendedoras")
+        .update({ estado: "vendido" }).eq("id", p.invId).select("id");
+      const inventarioFallo = !!ie || !invActualizado?.length;
+      if (inventarioFallo) {
+        console.error("[vendida] la venta se registró pero falló el update de inventario_vendedoras:",
+          "| message:", ie?.message || "ninguna fila actualizada",
+          "| code:", ie?.code ?? null,
+          "| details:", ie?.details ?? null,
+          "| invId:", p.invId, "| prendaId:", p.id);
       }
 
       inventario = inventario.filter(x => x.invId !== p.invId);
@@ -2769,6 +2776,9 @@ function createVendidaSheet() {
       }
 
       showVentaWhatsAppSheet(c, p, precioVenta);
+
+      // Al final para que ningún otro toast lo reemplace
+      if (inventarioFallo) showToast("La venta se registró pero no se pudo actualizar tu inventario", 6000);
     } catch (err) {
       console.error("[vendida] excepción:", err?.message || err);
       btn.disabled = false;
