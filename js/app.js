@@ -3786,8 +3786,24 @@ function openPrendaDetalle(p, fromInventario = false) {
       <span class="pd-chip">Talla etiq. <strong>${p.tallaEtiqueta || '—'}</strong></span>
       <span class="pd-chip">Talla real <strong>${p.tallaReal || '—'}</strong></span>
     </div>
+    ${buildMedidasSection(p)}
     ${buildDescripcionSections(p.descripcion)}`;
   overlay.classList.add("open");
+}
+
+// Sección "Medidas" del detalle de prenda: solo las medidas con valor; vacía si no hay ninguna.
+function buildMedidasSection(p) {
+  const medidas = [
+    { nombre: p.medida1Nombre, valor: p.medida1Valor },
+    { nombre: p.medida2Nombre, valor: p.medida2Valor },
+    { nombre: p.medida3Nombre, valor: p.medida3Valor },
+  ].filter(m => m.nombre && m.valor != null && m.valor !== '');
+  if (!medidas.length) return '';
+  return `
+    <div class="pd-section pd-medidas">
+      <h4 class="pd-section-title">Medidas</h4>
+      ${medidas.map(m => `<p class="pd-medida-row">${m.nombre} · ${m.valor} cm</p>`).join('')}
+    </div>`;
 }
 
 // ── Galería de fotos ────────────────────────────────────────────────────────
