@@ -641,6 +641,54 @@ async function marcarVendida(prendaId) {
   await db.from('prendas').update({ disponible: false }).eq('id', prendaId);
 }
 
+const MSG_INVENTARIO_NO_ACTUALIZADO = 'La venta se registró pero no se pudo actualizar tu inventario';
+
+// Pasa a 'vendido' todas las filas activas/prestadas de la prenda para esta vendedora
+// (no depende de un invId en memoria; cubre filas duplicadas). Devuelve true si modificó al menos una fila.
+async function marcarInventarioVendido(prendaId, origen) {
+  const { data, error } = await db.from('inventario_vendedoras')
+    .update({ estado: 'vendido' })
+    .eq('prenda_id', prendaId)
+    .eq('vendedora_id', VENDEDORA_ID)
+    .in('estado', ['activo', 'prestado'])
+    .select('id');
+  const ok = !error && !!data?.length;
+  if (!ok) {
+    console.error(`[${origen}] la venta se registró pero falló el update de inventario_vendedoras:`,
+      '| message:', error?.message || 'ninguna fila actualizada',
+      '| code:', error?.code ?? null,
+      '| details:', error?.details ?? null,
+      '| prendaId:', prendaId);
+  }
+  return ok;
+}
+
+// ¿Hay una venta de esta vendedora y prenda en el ciclo actual? Es decir, creada después de
+// la fila de inventario más reciente de esa prenda. Ventas de ciclos anteriores (la prenda
+// regresó a ZETINA y se volvió a pedir) no cuentan. Si la consulta falla, no bloquea.
+async function ventaEnCicloActual(prendaId) {
+  try {
+    const { data: filas, error: fe } = await db.from('inventario_vendedoras')
+      .select('created_at')
+      .eq('prenda_id', prendaId)
+      .eq('vendedora_id', VENDEDORA_ID)
+      .order('created_at', { ascending: false })
+      .limit(1);
+    if (fe) throw fe;
+    let q = db.from('ventas')
+      .select('id', { count: 'exact', head: true })
+      .eq('prenda_id', prendaId)
+      .eq('vendedora_id', VENDEDORA_ID);
+    if (filas?.[0]?.created_at) q = q.gt('created_at', filas[0].created_at);
+    const { count, error } = await q;
+    if (error) throw error;
+    return (count || 0) > 0;
+  } catch (err) {
+    console.warn('[venta ciclo actual] no se pudo verificar:', err?.message || err);
+    return false;
+  }
+}
+
 async function insertPrenda(prenda) {
   const { data } = await db.from('prendas').insert([{
     vendedora_id: VENDEDORA_ID,
@@ -2213,6 +2261,12 @@ function createVentaFormSheet() {
         btn.disabled = false; btn.textContent = "Guardar venta"; return;
       }
 
+      // Dedup: solo bloquea si ya hay una venta de esta prenda en el ciclo actual
+      if (prendaId && await ventaEnCicloActual(prendaId)) {
+        showErr('Esta prenda ya tiene una venta registrada.');
+        btn.disabled = false; btn.textContent = "Guardar venta"; return;
+      }
+
       const payload = {
         cliente_id:    currentVentaClienteId,
         vendedora_id:  VENDEDORA_ID,
@@ -2241,8 +2295,22 @@ function createVentaFormSheet() {
 
       console.log('[ventaForm] guardado:', venta);
       c.compras.unshift({ id: venta.id, prendaId: venta.prenda_id, numero: numero || null, prenda: venta.nombre_prenda || nombre, marca: venta.marca || '', fecha: venta.fecha, monto: venta.monto });
+      let inventarioFallo = false;
       if (prendaId) {
         await marcarVendida(prendaId);
+
+        // Inventario → 'vendido' (filas activas/prestadas de esta prenda y vendedora)
+        inventarioFallo = !(await marcarInventarioVendido(prendaId, 'ventaForm'));
+
+        // Cerrar préstamo activo de la prenda, igual que vpConfirmar
+        const { error: pe } = await db.from('prestamos')
+          .update({ estado: 'devuelto', fecha_devolucion: new Date().toISOString() })
+          .eq('prenda_id', prendaId)
+          .eq('vendedora_id', VENDEDORA_ID)
+          .eq('estado', 'activo');
+        if (pe) console.error('[ventaForm] error al cerrar préstamo:', pe.message, '| code:', pe.code, '| details:', pe.details, '| prendaId:', prendaId);
+        else prestamos = prestamos.filter(x => x.prenda_id !== prendaId);
+
         const pVendida = inventario.find(x => x.id === prendaId);
         if (pVendida) {
           actualizarMedidasClienta(currentVentaClienteId, pVendida);
@@ -2255,6 +2323,7 @@ function createVentaFormSheet() {
       form.reset();
       openClienteDetail(currentVentaClienteId);
       renderCobros();
+      if (inventarioFallo) showToast(MSG_INVENTARIO_NO_ACTUALIZADO, 6000);
     } catch (err) {
       console.error('[ventaForm] excepción inesperada:', err);
       btn.disabled = false;
@@ -2527,6 +2596,16 @@ async function marcarDevuelta(prestamoId, invId) {
   const prendaId = prestamo?.prenda_id;
   console.log("[devolucion prestamo] UPDATE inventario — prenda_id:", prendaId, "| vendedora_id:", VENDEDORA_ID);
 
+  // Si la prenda ya tiene una venta en el ciclo actual, no regresa a 'activo': queda como vendida
+  if (prendaId && await ventaEnCicloActual(prendaId)) {
+    await marcarInventarioVendido(prendaId, 'devolucion prestamo');
+    prestamos = prestamos.filter(p => p.id !== prestamoId);
+    inventario = inventario.filter(x => x.id !== prendaId);
+    renderMisPrendas();
+    showToast("Esta prenda ya tiene una venta registrada; quedó como vendida", 6000);
+    return;
+  }
+
   const { data: r2, error: ie } = await db.from("inventario_vendedoras")
     .update({ estado: 'activo' })
     .eq("prenda_id", prendaId)
@@ -2715,12 +2794,8 @@ function createVendidaSheet() {
     const precioVenta = parseFloat(overlay.querySelector("#vendidaPrecio").value) || p.precioMax;
 
     try {
-      // Dedup: verificar que no exista ya una venta para esta prenda
-      const { count: existentes } = await db
-        .from("ventas")
-        .select("id", { count: "exact", head: true })
-        .eq("prenda_id", p.id);
-      if (existentes > 0) {
+      // Dedup: solo bloquea si ya hay una venta de esta prenda en el ciclo actual
+      if (await ventaEnCicloActual(p.id)) {
         showToast("Esta prenda ya tiene una venta registrada.");
         btn.disabled = false;
         btn.textContent = "Confirmar venta";
@@ -2747,19 +2822,10 @@ function createVendidaSheet() {
       }
 
       // La venta ya quedó registrada: si falla el inventario no se borra la venta, solo se avisa.
-      // .select() permite detectar también el caso en que el UPDATE no afecta ninguna fila (sin error).
-      const { data: invActualizado, error: ie } = await db.from("inventario_vendedoras")
-        .update({ estado: "vendido" }).eq("id", p.invId).select("id");
-      const inventarioFallo = !!ie || !invActualizado?.length;
-      if (inventarioFallo) {
-        console.error("[vendida] la venta se registró pero falló el update de inventario_vendedoras:",
-          "| message:", ie?.message || "ninguna fila actualizada",
-          "| code:", ie?.code ?? null,
-          "| details:", ie?.details ?? null,
-          "| invId:", p.invId, "| prendaId:", p.id);
-      }
+      // Filtra por prenda + vendedora + estado (no por invId en memoria) y valida filas modificadas.
+      const inventarioFallo = !(await marcarInventarioVendido(p.id, 'vendida'));
 
-      inventario = inventario.filter(x => x.invId !== p.invId);
+      inventario = inventario.filter(x => x.id !== p.id);
       overlay.classList.remove("open");
       renderMisPrendas();
       renderCobros();
@@ -2778,7 +2844,7 @@ function createVendidaSheet() {
       showVentaWhatsAppSheet(c, p, precioVenta);
 
       // Al final para que ningún otro toast lo reemplace
-      if (inventarioFallo) showToast("La venta se registró pero no se pudo actualizar tu inventario", 6000);
+      if (inventarioFallo) showToast(MSG_INVENTARIO_NO_ACTUALIZADO, 6000);
     } catch (err) {
       console.error("[vendida] excepción:", err?.message || err);
       btn.disabled = false;
@@ -3111,8 +3177,8 @@ function createVenderPrestadaSheet() {
       // b2) Medidas aprendidas de la clienta
       await registrarMedidasAprendidas(c.id, p);
 
-      // c) Marcar inventario como vendido
-      await db.from('inventario_vendedoras').update({ estado: 'vendido' }).eq('id', invId);
+      // c) Marcar inventario como vendido (por prenda + vendedora + estado; valida filas modificadas)
+      const inventarioFallo = !(await marcarInventarioVendido(prendaId, 'vender-prestada'));
 
       // d) Stats y logros
       const comprasAnteriores = (c.compras || []).length;
@@ -3124,9 +3190,9 @@ function createVenderPrestadaSheet() {
       }
 
       // e) Actualizar memoria y re-render
-      inventario = inventario.filter(x => x.invId !== invId);
+      inventario = inventario.filter(x => x.id !== prendaId);
       overlay.classList.remove('open');
-      showToast('¡Venta registrada! 🎉');
+      showToast(inventarioFallo ? MSG_INVENTARIO_NO_ACTUALIZADO : '¡Venta registrada! 🎉', inventarioFallo ? 6000 : 2800);
       renderMisPrendas();
       renderCobros();
 
